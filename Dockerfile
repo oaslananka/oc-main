@@ -1,4 +1,4 @@
-FROM node:26.13.1-bookworm-slim
+FROM node:26.14.0-bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 
