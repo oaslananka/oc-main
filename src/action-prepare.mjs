@@ -88,10 +88,9 @@ await fs.cp("runtime/opencode", ".oc-main-job/home/.config/opencode", { recursiv
 
 let repositoryGuidance = "";
 try {
-  const guidancePath = path.join(repositoryDir, "AGENTS.md");
-  const stat = await fs.lstat(guidancePath);
+  const stat = await fs.lstat(".oc-main-job/repo/AGENTS.md");
   if (stat.isFile() && stat.size <= 64_000) {
-    repositoryGuidance = (await fs.readFile(guidancePath, "utf8")).slice(0, 16_000);
+    repositoryGuidance = (await fs.readFile(".oc-main-job/repo/AGENTS.md", "utf8")).slice(0, 16_000);
   }
 } catch (error) { if (error.code !== "ENOENT") console.warn("Repository guidance unavailable"); }
 let issueContext = "";
