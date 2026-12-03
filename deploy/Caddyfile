@@ -1,6 +1,12 @@
 webhook.oaslananka.dev {
 	encode zstd gzip
 
+	# Dashboard remains disabled by the controller unless DASHBOARD_TOKEN is set.
+	@dashboard path /dashboard /dashboard/*
+	handle @dashboard {
+		reverse_proxy oc-main-github-router:8787
+	}
+
 	@github path /github /github/*
 	handle @github {
 		header {

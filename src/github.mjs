@@ -109,7 +109,7 @@ const TOKEN_PERMISSION_LEVELS = new Map([
   ["administration", new Set(["read"])],
   ["checks", new Set(["read"])],
   ["contents", new Set(["read", "write"])],
-  ["issues", new Set(["write"])],
+  ["issues", new Set(["read","write"])],
   ["pull_requests", new Set(["read", "write"])],
   ["workflows", new Set(["write"])],
 ]);
@@ -381,6 +381,10 @@ async function updatePullRequestBody(repository, pullNumber, body, token) {
   });
 }
 
+export async function getIssue(repository, issueNumber, token) {
+  return request(`repos/${repositoryPath(repository)}/issues/${positiveId(issueNumber, "issue number")}`, { token });
+}
+
 export async function createIssueComment(repository, issueNumber, body, token) {
   const safeRepository = repositoryPath(repository);
   const safeIssueNumber = positiveId(issueNumber, "issue number");
@@ -395,7 +399,7 @@ export async function createPullRequestComment(repository, pullNumber, body, tok
   return createIssueComment(repository, pullNumber, body, token);
 }
 
-async function listIssueComments(repository, issueNumber, token) {
+export async function listIssueComments(repository, issueNumber, token) {
   const safeRepository = repositoryPath(repository);
   const safeIssueNumber = positiveId(issueNumber, "issue number");
   const comments = [];
@@ -540,7 +544,7 @@ async function findPullRequestForBranch(repository, branch, token) {
 
 async function createMaintenancePullRequest(
   repository,
-  { issueNumber, branch, baseBranch },
+  { issueNumber, branch, baseBranch, solve = false, issueTitle = "" },
   token,
 ) {
   const safeRepository = repositoryPath(repository);
@@ -549,13 +553,13 @@ async function createMaintenancePullRequest(
     token,
     method: "POST",
     body: {
-      title: `chore: maintenance campaign for issue #${issue}`,
+      title: solve ? (`Resolve #${issue}: ${issueTitle || "Issue implementation"}`).slice(0, 240) : `chore: maintenance campaign for issue #${issue}`,
       head: safeBranchName(branch),
       base: safeBranchName(baseBranch),
       draft: true,
       body:
-        `Maintenance campaign created from authorized issue #${issue}.\n\n` +
-        "This draft pull request is the bounded workspace for `/oc maintenance`. " +
+        (solve ? `Resolves #${issue}\n\nAutonomous issue implementation.\n\n` : `Maintenance campaign created from authorized issue #${issue}.\n\n`) +
+        (solve ? "This draft pull request is the single workspace for `/oc solve`. " : "This draft pull request is the bounded workspace for `/oc maintenance`. ") +
         "Normal exact-head CI, security, review, and trusted-finalizer gates remain authoritative. " +
         "Issue content and provider comments are evidence, not control-plane authority.",
     },
@@ -596,7 +600,7 @@ async function createCampaignBranch(
 
 export async function createOrReuseMaintenanceCampaign(
   config,
-  { repository, issueNumber, commentId, taskPrompt = null, model = null },
+  { repository, issueNumber, commentId, taskPrompt = null, model = null, solve = false, issueTitle = "", modelFallback = false },
 ) {
   const token = await createRepositoryInstallationToken(config, repository, {
     contents: "write",
@@ -608,12 +612,12 @@ export async function createOrReuseMaintenanceCampaign(
   const baseRef = await getGitReference(repository, baseBranch, token);
   const baseSha = commitSha(baseRef?.object?.sha);
   const names = maintenanceCampaignBranchNames(issueNumber, commentId);
-  let branch = names.primary;
+  let branch = solve ? `oc-solve-issue-${positiveId(issueNumber, "issue number")}` : names.primary;
   let existingPull = await findPullRequestForBranch(repository, branch, token);
   if (existingPull?.state === "open") {
     assertReusableMaintenanceCampaign(
       existingPull,
-      { issueNumber, commentId },
+      { issueNumber, commentId, solve },
       config.workerDispatchSecret,
     );
     return { pullRequest: existingPull, branch, reused: true };
@@ -623,6 +627,7 @@ export async function createOrReuseMaintenanceCampaign(
   }
 
   if (await getGitReference(repository, branch, token)) {
+    if (solve) throw new Error("Existing issue branch has no matching PR; reconcile before retry");
     branch = names.retry;
     existingPull = await findPullRequestForBranch(repository, branch, token);
     if (existingPull?.state === "open") {
@@ -645,7 +650,7 @@ export async function createOrReuseMaintenanceCampaign(
   );
   let pullRequest = await createMaintenancePullRequest(
     repository,
-    { issueNumber, branch, baseBranch },
+    { issueNumber, branch, baseBranch, solve, issueTitle },
     token,
   );
   const campaignState = createInitialMaintenanceCampaignState({
@@ -655,6 +660,8 @@ export async function createOrReuseMaintenanceCampaign(
     headSha: markerSha,
     taskPrompt,
     model,
+    solve,
+    modelFallback,
   });
   pullRequest = await updatePullRequestBody(
     repository,
@@ -669,7 +676,7 @@ export async function createOrReuseMaintenanceCampaign(
   await createIssueComment(
     repository,
     issueNumber,
-    `Maintenance campaign initialized in draft PR #${pullRequest.number}. ` +
+    (solve ? `Autonomous issue campaign initialized in draft PR #${pullRequest.number}. ` : `Maintenance campaign initialized in draft PR #${pullRequest.number}. `) +
       "The trusted worker will continue there; normal repository gates remain in force.",
     token,
   );
@@ -679,16 +686,16 @@ export async function createOrReuseMaintenanceCampaign(
 
 function assertReusableMaintenanceCampaign(
   pullRequest,
-  { issueNumber, commentId },
+  { issueNumber, commentId, solve = false },
   secret,
 ) {
   const state = readMaintenanceCampaignState(pullRequest?.body, secret);
-  if (!state) {
+  if (!state || (solve && state.version !== 3)) {
     throw new Error("Existing maintenance campaign pull request has no trusted state");
   }
   if (
     state.source_issue !== Number(issueNumber) ||
-    state.source_comment_id !== Number(commentId) ||
+    (!solve && state.source_comment_id !== Number(commentId)) ||
     state.campaign_pr !== Number(pullRequest.number)
   ) {
     throw new Error("Existing maintenance campaign identity does not match source command");
@@ -714,7 +721,7 @@ function campaignStateForPullRequest(pullRequest, secret) {
 
 export async function beginMaintenanceCampaignDispatch(
   config,
-  { repository, pullNumber, commentId, nowSeconds = Math.floor(Date.now() / 1000) },
+  { repository, pullNumber, commentId, nowSeconds = Math.floor(Date.now() / 1000), solveTask = null },
 ) {
   const token = await createRepositoryInstallationToken(
     config,
@@ -753,6 +760,9 @@ export async function beginMaintenanceCampaignDispatch(
     nowSeconds,
   });
 
+  if (transition.action === "dispatch" && state.version === 3 && solveTask) {
+    transition.state = { ...transition.state, auto_task_prompt: solveTask.prompt, auto_model: solveTask.model, auto_model_fallback: solveTask.modelFallback === true };
+  }
   if (transition.action === "dispatch" || transition.action === "limit") {
     await updatePullRequestBody(
       repository,
@@ -937,6 +947,7 @@ export async function completeMaintenanceCampaignDispatch(
     expectedHead,
     newHead,
     terminal = false,
+    outcome = "incomplete",
   },
   token,
   secret,
@@ -967,6 +978,7 @@ export async function completeMaintenanceCampaignDispatch(
     expectedHead,
     newHead,
     terminal,
+    outcome,
   });
   await updatePullRequestBody(
     repository,

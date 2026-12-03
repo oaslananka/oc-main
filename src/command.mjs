@@ -1,4 +1,5 @@
 import { chooseModel, isSupportedMode } from "./capabilities.mjs";
+import { freeModelCandidates } from "./model-router.mjs";
 
 const INVOCATION = /^\/(?:oc|opencode)(?=\s|$)/i;
 const MODEL_TOKEN = /(?:^|\s)model=([A-Za-z0-9._/-]+)(?=\s|$)/i;
@@ -37,14 +38,24 @@ export function parseCommand(body, { allowedModels, defaultModel }) {
 
   let mode = "auto";
   const firstToken = remainder.match(/^([A-Za-z-]+)(?=\s|$)/);
-  if (firstToken && isSupportedMode(firstToken[1])) {
+  const solve = firstToken?.[1]?.toLowerCase() === "solve";
+  if (solve) {
+    mode = "maintenance";
+    remainder = remainder.slice(firstToken[0].length).trim();
+  } else if (firstToken && isSupportedMode(firstToken[1])) {
     mode = firstToken[1].toLowerCase();
     remainder = remainder.slice(firstToken[0].length).trim();
   }
 
+  let model = chooseModel({ mode, requestedModel, allowedModels, defaultModel });
+  if (solve && (!requestedModel || requestedModel === "auto")) {
+    model = freeModelCandidates(model,allowedModels,true)[0];
+    if (!model) throw new Error("No allowlisted free model for automatic solve");
+  }
   return {
     mode,
-    model: chooseModel({ mode, requestedModel, allowedModels, defaultModel }),
-    prompt: remainder || defaultPrompt(mode),
+    model,
+    prompt: remainder || (solve ? "Implement and verify the issue acceptance criteria." : defaultPrompt(mode)),
+    ...(solve ? { solve: true, modelFallback: !requestedModel || requestedModel === "auto" } : {}),
   };
 }

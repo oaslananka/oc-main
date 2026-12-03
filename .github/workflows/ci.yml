@@ -69,7 +69,7 @@ jobs:
           export OPENCODE_CONFIG_PROJECT_DISABLE=1
           export OPENCODE_DISABLE_AUTOUPDATE=1
           export OPENCODE_DB=:memory:
-          opencode --version | grep -F "2.0.24"
+          opencode --version | grep -F "2.4.4"
           opencode debug config | node scripts/verify-opencode-v2.mjs config
 
           agents_verified=0
