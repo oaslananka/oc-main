@@ -37,6 +37,7 @@ function normalizedState(state, maxIterations) {
     maximum,
     terminal: state.terminal === true,
     inFlight: state.in_flight === true,
+    solvePending: state.version === 3 && state.acceptance !== "verified",
   };
 }
 
@@ -123,6 +124,11 @@ export function decideMaintenanceCampaignContinuation({
     });
   }
 
+  // A failed solve is not completed just because an unchanged branch is green.
+  // The original owner-authorized task, exact head and finite iteration budget still apply.
+  if (campaign.solvePending && campaign.iteration > 0) {
+    return decision("retry-eligible", "issue-acceptance-not-verified", "ready-remediation");
+  }
   const snapshot = normalizedEvidence(evidence);
   if (!snapshot) {
     return decision("refresh-evidence", "evidence-missing", "waiting-checks", {

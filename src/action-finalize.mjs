@@ -33,6 +33,8 @@ async function main() {
       job,
       repository: config.controlRepository,
       runId: process.env.GITHUB_RUN_ID,
+      acceptanceVerified: result.acceptanceVerified === true,
+      effectiveModel: result.effectiveModel || null,
       ...extra,
     });
   }
@@ -42,7 +44,7 @@ async function main() {
     FINALIZER_COMMENT_TOKEN_PERMISSIONS,
   );
 
-  async function finishCampaign(newHead, terminal = false) {
+  async function finishCampaign(newHead, terminal = false, outcome = "incomplete") {
     if (
       !Number.isSafeInteger(job.campaignIteration) ||
       job.campaignIteration <= 0
@@ -58,6 +60,7 @@ async function main() {
         expectedHead: job.expectedHead,
         newHead,
         terminal,
+        outcome,
       },
       baseToken,
       config.workerDispatchSecret,
@@ -116,7 +119,7 @@ async function main() {
   }
 
   if (result.runStatus !== "success") {
-    const campaignState = await finishCampaign(job.expectedHead, false);
+    const campaignState = await finishCampaign(job.expectedHead, false, "failed");
     await updateCampaignStatus(campaignState, "failed");
     await createPullRequestComment(job.repository, job.pullNumber,
       publicComment("failed", { error: result.error }), baseToken);
@@ -124,6 +127,14 @@ async function main() {
     return;
   }
 
+  const isSolve = /^oc-solve-issue-[1-9]\d*$/.test(job.headBranch);
+  if (isSolve && result.acceptanceVerified !== true) {
+    const campaignState = await finishCampaign(job.expectedHead,false,"incomplete");
+    await updateCampaignStatus(campaignState,"incomplete");
+    await createPullRequestComment(job.repository,job.pullNumber,publicComment("incomplete"),baseToken);
+    await observeCampaign(campaignState);
+    return;
+  }
   const changed = await hasChanges(job.repositoryDir);
   const decision = finalizationDecision({
     runStatus: result.runStatus,
@@ -141,7 +152,7 @@ async function main() {
   }
 
   if (decision === "completed-no-changes") {
-    const campaignState = await finishCampaign(job.expectedHead, false);
+    const campaignState = await finishCampaign(job.expectedHead, false, isSolve ? "verified" : "incomplete");
     await updateCampaignStatus(campaignState, "completed-no-changes");
     await createPullRequestComment(job.repository, job.pullNumber,
       publicComment("completed-no-changes", { output: result.output }), baseToken);
@@ -163,7 +174,7 @@ async function main() {
   );
   const commitSha = await commitChanges(job.repositoryDir, commitMessageForMode(job.mode));
   await pushHead({ token: headToken, repositoryDir: job.repositoryDir, remote: job.remote, branch: job.headBranch });
-  const campaignState = await finishCampaign(commitSha, false);
+  const campaignState = await finishCampaign(commitSha, false, "verified");
   await updateCampaignStatus(campaignState, "pushed");
   await createPullRequestComment(job.repository, job.pullNumber,
     publicComment("pushed", { commitSha }), baseToken);

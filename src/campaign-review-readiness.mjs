@@ -99,6 +99,7 @@ export function classifyMaintenanceCampaignReviewReadiness({
   const clean =
     (continuation.reason === "clean-settled-head" ||
       continuation.reason === "iteration-limit") &&
+    (state.version !== 3 || state.acceptance === "verified") &&
     state.terminal !== true &&
     state.in_flight !== true &&
     state.expected_head === currentHead &&

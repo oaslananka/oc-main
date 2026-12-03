@@ -1,8 +1,12 @@
 import path from "node:path";
 import { readJobUnsafe, writeResult } from "./action-state.mjs";
 import { hasChanges } from "./git.mjs";
+import { providerUnavailable, freeModelCandidates } from "./model-router.mjs";
+import { runProcess } from "./process.mjs";
+import { runNativeChecks, nativeChecksPassed } from "./native-validation.mjs";
 import {
   buildInterruptedRunPrompt,
+  buildOpenCodeEnvironment,
   buildPlanningPrompt,
   buildRetryPrompt,
   classifyOpenCodeResult,
@@ -30,12 +34,17 @@ function errorTail(value, limit = 8000) {
     text.slice(-limit);
 }
 
-async function execute(agent, prompt, timeoutMs) {
+let effectiveModel = job.model;
+let discoveredCandidates = job.modelCandidates || [job.model];
+const solveTask = /^oc-solve-issue-[1-9]\d*$/.test(job.headBranch);
+const deadline = Date.now() + 36 * 60_000;
+function remainingTimeout(ms) { const remaining = deadline-Date.now(); if (solveTask && remaining < 1000) throw new Error("Solve iteration runtime budget exhausted"); return solveTask ? Math.min(ms,remaining) : ms; }
+async function executeOnce(agent, prompt, timeoutMs, model) {
   const first = await runOpenCode({
     repositoryDir: job.repositoryDir,
     homeDir: job.homeDir,
     opencodeBin: job.opencodeBin,
-    model: job.model,
+    model,
     agent,
     prompt,
     timeoutMs,
@@ -51,10 +60,10 @@ async function execute(agent, prompt, timeoutMs) {
       repositoryDir: job.repositoryDir,
       homeDir: job.homeDir,
       opencodeBin: job.opencodeBin,
-      model: job.model,
+      model,
       agent,
       prompt: buildInterruptedRunPrompt(prompt, cleanOpenCodeOutput(first.stdout)),
-      timeoutMs: Math.min(job.opencodeTimeoutMs, 2 * 60_000),
+      timeoutMs: remainingTimeout(Math.min(job.opencodeTimeoutMs, 2 * 60_000)),
     }),
   });
   if (verified.retried) {
@@ -71,10 +80,12 @@ async function execute(agent, prompt, timeoutMs) {
         " stdoutBytes=" + Buffer.byteLength(String(result.stdout || "")) +
         " stderrBytes=" + Buffer.byteLength(String(result.stderr || "")),
     );
-    throw new Error(
+    const error = new Error(
       "OpenCode returned exit code " + result.code +
         " (" + classification.reason + ")",
     );
+    error.providerUnavailable = providerUnavailable(result);
+    throw error;
   }
   if (classification.recovered) {
     console.warn(
@@ -86,7 +97,25 @@ async function execute(agent, prompt, timeoutMs) {
   return classification.output;
 }
 
+async function execute(agent,prompt,timeoutMs) {
+  const candidates = [...new Set([effectiveModel,...discoveredCandidates])].slice(0,3);
+  let lastError;
+  for (const model of candidates) {
+    try { const output = await executeOnce(agent,prompt,remainingTimeout(timeoutMs),model);effectiveModel=model;return output; }
+    catch (error) { lastError=error; if(!error.providerUnavailable) throw error; console.warn("Provider unavailable for "+model+"; trying an authorized free alternative"); }
+  }
+  throw lastError;
+}
+
 async function runTask() {
+  if (job.autoModelFallback) {
+    try {
+      const live = await runProcess(job.opencodeBin,["models"],{cwd:job.repositoryDir,env:buildOpenCodeEnvironment(job.homeDir),timeoutMs:15000});
+      const models = live.stdout.split(/\r?\n/).map(s=>s.trim()).filter(s=>/^opencode\/[a-z0-9._-]+-free$/i.test(s));
+      const available = freeModelCandidates(job.model,discoveredCandidates,true,models);
+      if (available.length) { discoveredCandidates=available;effectiveModel=available[0]; }
+    } catch (error) { console.warn("Live model discovery unavailable; using signed candidates"); }
+  }
   quarantineState = await quarantineProjectControls(
     job.repositoryDir,
     quarantineDir,
@@ -140,7 +169,7 @@ async function runTask() {
   );
   console.log("OpenCode phase=implementation completed");
 
-  const requiresEdit = requiresTrackedChange(
+  const requiresEdit = !solveTask && requiresTrackedChange(
     job.mode,
     job.allowEdits,
   );
@@ -172,11 +201,29 @@ async function runTask() {
     }
   }
 
+  if (solveTask) {
+    const evaluate = async () => execute("plan", [job.prompt, "INDEPENDENT EVALUATION: inspect the actual diff against the issue criteria, run relevant focused tests, and report defects with evidence. Do not edit files. End with exactly VERDICT: PASS or VERDICT: REPAIR."].join("\n\n"), Math.min(job.opencodeTimeoutMs, 3 * 60_000));
+    let checks = await runNativeChecks({repositoryDir:job.repositoryDir,homeDir:job.homeDir,timeoutMs:remainingTimeout(180000)});
+    let review = await evaluate();
+    if (!nativeChecksPassed(checks) || !/(^|\n)VERDICT: PASS\s*$/i.test(review.trim())) {
+      output = await execute(job.agent, [implementationPrompt, "Independent review found issues. Inspect and fix them without weakening tests:", review.slice(-8000), "Native validation: "+JSON.stringify(checks).slice(-8000)].join("\n\n"), Math.min(job.opencodeTimeoutMs, 5 * 60_000));
+      checks = await runNativeChecks({repositoryDir:job.repositoryDir,homeDir:job.homeDir,timeoutMs:remainingTimeout(180000)});
+      review = await evaluate();
+    }
+    if (!nativeChecksPassed(checks) || !/(^|\n)VERDICT: PASS\s*$/i.test(review.trim())) {
+      await writeResult({ runStatus: "incomplete", output: review, error: "Independent evaluation did not confirm acceptance", planOutput });
+      return false;
+    }
+    output += "\n\nIndependent evaluation:\n" + review + "\nNative checks: " + (checks.length ? checks.map(c=>c.command+": "+c.status).join("; ") : "No automatically recognized root command; evaluator and target CI remain authoritative.");
+  }
+
   await writeResult({
     runStatus: "success",
     output: output || "Completed.",
     error: "",
     planOutput,
+    effectiveModel,
+    acceptanceVerified: solveTask,
   });
   return true;
 }

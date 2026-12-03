@@ -7,7 +7,10 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    environment:
+      OC_STATE_DB: /var/lib/oc-main/tasks.sqlite
     volumes:
+      - task-state:/var/lib/oc-main
       - /etc/oc-main/runtime-bootstrap:/run/secrets/runtime_bootstrap:ro
     expose:
       - "8787"
@@ -33,6 +36,9 @@ services:
       frontdoor:
         aliases:
           - oc-main-github-router
+
+volumes:
+  task-state:
 
 networks:
   frontdoor:

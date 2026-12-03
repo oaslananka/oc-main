@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OPENCODE_VERSION="${OPENCODE_VERSION:-2.0.24}"
+OPENCODE_VERSION="${OPENCODE_VERSION:-2.4.4}"
 PACKAGE="@opencode/cli@${OPENCODE_VERSION}"
 
 command -v npm >/dev/null 2>&1 || { echo "npm is required to install OpenCode v2" >&2; exit 1; }
