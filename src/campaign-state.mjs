@@ -59,7 +59,7 @@ function normalizedState(value) {
     throw new Error("Maintenance campaign state is missing");
   }
   const version = Number(value.version);
-  if (version !== 1 && version !== 2) {
+  if (version !== 1 && version !== 2 && version !== 3) {
     throw new Error("Unsupported maintenance campaign state version");
   }
   const state = {
@@ -84,12 +84,18 @@ function normalizedState(value) {
     ),
     started_at: nullablePositiveInteger(value.started_at, "start time"),
     auto_task_prompt:
-      version === 2 ? normalizedAutoTask(value.auto_task_prompt) : null,
+      version >= 2 ? normalizedAutoTask(value.auto_task_prompt) : null,
     auto_model:
-      version === 2 ? normalizedAutoModel(value.auto_model) : null,
+      version >= 2 ? normalizedAutoModel(value.auto_model) : null,
   };
+  if (version === 3) {
+    if (!state.auto_task_prompt || !state.auto_model) throw new Error("Solve state requires original task and model");
+    if (!["pending", "verified", "incomplete", "failed"].includes(value.acceptance)) throw new Error("Invalid solve acceptance");
+    state.acceptance = value.acceptance;
+    state.auto_model_fallback = value.auto_model_fallback === true;
+  }
   if (
-    version === 2 &&
+    version >= 2 &&
     ((state.auto_task_prompt === null) !== (state.auto_model === null))
   ) {
     throw new Error("Maintenance campaign automatic task metadata is incomplete");
@@ -124,9 +130,10 @@ function stateMaterial(state) {
     value.last_comment_id,
     value.started_at,
   ];
-  if (value.version === 2) {
+  if (value.version >= 2) {
     material.push(value.auto_task_prompt, value.auto_model);
   }
+  if (value.version === 3) material.push(value.acceptance, value.auto_model_fallback);
   return JSON.stringify(material);
 }
 
@@ -180,7 +187,7 @@ function markerMatches(body) {
 }
 
 export function isMaintenanceCampaignBranchName(value) {
-  return /^oc-maintenance-issue-[1-9]\d*-comment-[1-9]\d*(?:-retry)?$/.test(
+  return /^(?:oc-maintenance-issue-[1-9]\d*-comment-[1-9]\d*(?:-retry)?|oc-solve-issue-[1-9]\d*)$/.test(
     String(value || ""),
   );
 }
@@ -192,6 +199,8 @@ export function createInitialMaintenanceCampaignState({
   headSha,
   taskPrompt = null,
   model = null,
+  solve = false,
+  modelFallback = false,
 }) {
   const prompt =
     taskPrompt === null || taskPrompt === undefined
@@ -204,7 +213,8 @@ export function createInitialMaintenanceCampaignState({
     model !== undefined &&
     AUTO_MODEL_PATTERN.test(String(model));
   return normalizedState({
-    version: autoEligible ? 2 : 1,
+    version: solve && autoEligible ? 3 : autoEligible ? 2 : 1,
+    ...(solve && autoEligible ? { acceptance: "pending", auto_model_fallback: modelFallback } : {}),
     source_issue: issueNumber,
     source_comment_id: commentId,
     campaign_pr: pullNumber,
@@ -344,7 +354,7 @@ export function beginAutomaticMaintenanceCampaignIteration(
     throw new Error("Invalid maintenance campaign max iterations");
   }
 
-  if (current.version !== 2 || !current.auto_task_prompt || !current.auto_model) {
+  if (current.version < 2 || !current.auto_task_prompt || !current.auto_model) {
     return { action: "legacy", state: current };
   }
   if (current.terminal) {
@@ -446,6 +456,7 @@ export function completeMaintenanceCampaignIteration(
     expectedHead,
     newHead,
     terminal = false,
+    outcome = "incomplete",
   },
 ) {
   const current = assertActiveIteration(state, {
@@ -456,6 +467,7 @@ export function completeMaintenanceCampaignIteration(
   return normalizedState({
     ...current,
     expected_head: commitSha(newHead),
+    ...(current.version === 3 ? { acceptance: outcome } : {}),
     terminal: current.terminal || terminal === true,
     in_flight: false,
     active_comment_id: null,

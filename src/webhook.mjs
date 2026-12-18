@@ -62,6 +62,9 @@ export function extractIssueCommentTrigger(eventName, payload) {
   return {
     repository: payload.repository?.full_name,
     issueNumber: payload.issue?.number,
+    ...(typeof payload.issue?.title === "string" ? { issueTitle: payload.issue.title } : {}),
+    ...(typeof payload.issue?.body === "string" ? { issueBody: payload.issue.body } : {}),
+    ...(typeof payload.issue?.state === "string" ? { issueState: payload.issue.state } : {}),
     installationId: payload.installation?.id,
     commentId: payload.comment?.id,
     commentBody: payload.comment?.body,

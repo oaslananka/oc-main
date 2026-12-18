@@ -48,6 +48,7 @@ function observationLease(state) {
     head: exactHead(state.expected_head, "campaign expected head"),
     terminal: state.terminal === true,
     inFlight: state.in_flight === true,
+    acceptance: state.acceptance ?? null,
     lastCommentId:
       state.last_comment_id === null || state.last_comment_id === undefined
         ? null
@@ -66,7 +67,7 @@ function sameObservationLease(origin, current) {
     left.terminal === right.terminal &&
     left.inFlight === false &&
     right.inFlight === false &&
-    left.lastCommentId === right.lastCommentId
+    left.lastCommentId === right.lastCommentId && left.acceptance === right.acceptance
   );
 }
 

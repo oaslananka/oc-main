@@ -1,6 +1,11 @@
 import http from "node:http";
 import { loadConfig } from "./config.mjs";
 import { parseCommand } from "./command.mjs";
+import { issueSolvePrompt } from "./issue-solve.mjs";
+import { readMaintenanceCampaignState } from "./campaign-state.mjs";
+import { openTaskStore } from "./task-store.mjs";
+import { extractCompletedCheckEvent, observeCampaignForPull, observeCampaignsForHead } from "./check-events.mjs";
+import { serveDashboard } from "./dashboard.mjs";
 import { evaluateAutomaticMaintenanceWakeup } from "./campaign-auto.mjs";
 import { createSignedJob, wrapSignedJob } from "./dispatch.mjs";
 import { createKeyedSerialExecutor } from "./keyed-lock.mjs";
@@ -19,21 +24,50 @@ import {
 } from "./webhook.mjs";
 
 const config = loadConfig();
-const seenDeliveries = new Set();
+const taskStore = openTaskStore(process.env.OC_STATE_DB || ":memory:");
 const routeSerial = createKeyedSerialExecutor();
 
-function isDuplicate(id) {
-  return Boolean(id && seenDeliveries.has(id));
+function isDuplicate(id) { return taskStore.seen(id); }
+function rememberDelivery(id) { taskStore.remember(id); }
+function recordTask(task) {
+  try { taskStore.record(task); }
+  catch (error) { console.error("Task projection failed", error.message); }
 }
 
-function rememberDelivery(id) {
-  if (!id) return;
-  seenDeliveries.add(id);
-  if (seenDeliveries.size > 10_000) {
-    const oldest = seenDeliveries.values().next().value;
-    seenDeliveries.delete(oldest);
-  }
+let draining = false;
+let reconciling = false;
+async function drainCheckEvents() {
+  if (draining) return;
+  draining = true;
+  try {
+    for (let n = 0; n < 4; n++) {
+      const event = taskStore.next();
+      if (!event) break;
+      try {
+        await routeSerial.run(controllerRouteKey({repository:event.repository,maintenance:true}),
+          () => observeCampaignsForHead({config,event,store:taskStore}));
+        taskStore.complete(event);
+      } catch (error) {
+        console.warn("Check event reconciliation failed:", error.message);
+        taskStore.retry(event);
+      }
+    }
+  } finally { draining = false; }
 }
+async function reconcileTasks() {
+  if (reconciling) return;
+  reconciling = true;
+  try {
+    for (const task of taskStore.unsettled(6)) {
+      try {
+        await routeSerial.run(controllerRouteKey({repository:task.repository,maintenance:true}),
+          () => observeCampaignForPull({config,repository:task.repository,pullNumber:task.pull,store:taskStore}));
+      } catch (error) { console.warn("Task reconciliation failed:", error.message); }
+    }
+  } finally { reconciling = false; }
+}
+setInterval(() => void drainCheckEvents().catch(console.error), 2000).unref();
+setInterval(() => void reconcileTasks().catch(console.error), 60000).unref();
 
 async function readBody(request, maxBytes = 2_000_000) {
   const chunks = [];
@@ -88,12 +122,19 @@ async function routeIssueCommand(issueTrigger, command) {
     return { response: { status: 202, body: "ignored\n" } };
   }
 
+  if (command.solve && issueTrigger.issueState === "closed") {
+    return { response: { status: 202, body: "issue closed\n" } };
+  }
+  if (command.solve) command = { ...command, prompt: issueSolvePrompt(issueTrigger, command.prompt) };
   const campaign = await createOrReuseMaintenanceCampaign(config, {
     repository: issueTrigger.repository,
     issueNumber: issueTrigger.issueNumber,
     commentId: issueTrigger.commentId,
     taskPrompt: command.prompt,
     model: command.model,
+    solve: command.solve === true,
+    issueTitle: issueTrigger.issueTitle,
+    modelFallback: command.modelFallback === true,
   });
   if (!campaign.pullRequest?.number) {
     throw new Error("Maintenance campaign pull request is unavailable");
@@ -111,6 +152,7 @@ async function routeIssueCommand(issueTrigger, command) {
     repository: workerTrigger.repository,
     pullNumber: workerTrigger.pullNumber,
     commentId: workerTrigger.commentId,
+    solveTask: command.solve ? command : null,
   });
   if (!campaignDispatch.dispatch) {
     return {
@@ -140,6 +182,7 @@ async function routePullCommand(pullTrigger, command) {
   if (!pullTrigger?.pullNumber) {
     throw new Error("Webhook payload is missing pull request metadata");
   }
+  if (command.solve) return { response: { status: 202, body: "use solve on an issue\n" } };
   if (command.mode !== "maintenance") {
     return {
       workerTrigger: {
@@ -236,6 +279,7 @@ async function handleAutomaticStatusWakeup(trigger) {
     config,
     trigger,
   });
+  if (result.dispatched) recordTask({repository:trigger.repository,pull:trigger.pullNumber,mode:taskStore.task(trigger.repository,trigger.pullNumber)?.mode || "maintenance",phase:"dispatching",head:result.expectedHead,iteration:result.iteration,model:result.job?.model || null});
   return {
     status: 202,
     body: result.dispatched ? "automation queued\n" : "automation ignored\n",
@@ -255,6 +299,18 @@ async function handleOcMainWebhook(rawBody, headers) {
 
   const eventName = headers["x-github-event"];
   const payload = JSON.parse(rawBody.toString("utf8"));
+  const completed = extractCompletedCheckEvent(eventName, payload);
+  if (completed) {
+    if (!taskStore.hasCampaigns(completed.repository)) return rememberedResponse(deliveryId,{status:202,body:"untracked check ignored\n"});
+    if (!taskStore.enqueue(completed)) return {status:503,body:"event queue full\n"};
+    return rememberedResponse(deliveryId,{status:202,body:"check event queued\n"});
+  }
+  if (eventName === "pull_request" && payload.action === "closed") {
+    const pr=payload.pull_request;
+    const state=readMaintenanceCampaignState(pr?.body,config.workerDispatchSecret);
+    if (state && state.campaign_pr===pr.number && payload.repository?.full_name) recordTask({repository:payload.repository.full_name,pull:pr.number,issue:state.source_issue,mode:state.version===3?"solve":"maintenance",phase:"closed",head:state.expected_head,iteration:state.iteration,model:state.auto_model});
+    return rememberedResponse(deliveryId,{status:202,body:"PR closure observed\n"});
+  }
   const statusTrigger = extractCampaignStatusTrigger(eventName, payload);
   if (statusTrigger) {
     if (!statusTrigger.repository || !statusTrigger.pullNumber) {
@@ -309,10 +365,13 @@ async function handleOcMainWebhook(rawBody, headers) {
   const result = await routeSerial.run(
     serialKey,
     async () => {
+      if (isDuplicate(deliveryId)) return {status:202,body:"duplicate\n"};
       const route = await workerRoute(pullTrigger, issueTrigger, command);
       if (route.response) return route.response;
 
       await dispatchWorkerRoute(route);
+      if (route.campaignDispatch?.campaign) recordTask({repository:route.workerTrigger.repository,pull:route.workerTrigger.pullNumber,issue:route.campaignDispatch.sourceIssue,mode:command.solve ? "solve" : "maintenance",model:route.workerCommand.model,phase:"dispatching",head:route.campaignDispatch.expectedHead,iteration:route.campaignDispatch.iteration});
+      rememberDelivery(deliveryId);
       console.log(
         `dispatched ${route.workerTrigger.repository}#${route.workerTrigger.pullNumber} from ${route.workerTrigger.commentUserLogin || route.workerTrigger.commentUserId}`,
       );
@@ -327,6 +386,7 @@ function isGitHubWebhookPath(url) {
 }
 
 const server = http.createServer(async (request, response) => {
+  if (serveDashboard(request,response,{store:taskStore,token:process.env.DASHBOARD_TOKEN})) return;
   if (request.method === "GET" && request.url === "/healthz") {
     respond(response, 200, "ok\n");
     return;

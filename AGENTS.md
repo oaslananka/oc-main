@@ -23,6 +23,8 @@ This repository is the central control plane for an owner-operated GitHub engine
 - OpenCode process exits remain fail-closed by default. Exit code 1 is recoverable only when the structured JSON stream proves a session error was followed by a later completed assistant turn with no stderr; edit-required modes still require tracked changes and the trusted finalizer gates still apply.
 - `src/capabilities.mjs` maps command modes to signed risk/capability profiles and free-tier-compatible built-in execution agents.
 - Target repositories require no oc-main-specific workflow or OpenCode configuration.
+- An owner `/oc solve` on an ordinary issue creates/reuses one stable `oc-solve-issue-N` branch and draft PR. Version-3 signed campaign state tracks verified issue acceptance and free-model fallback eligibility. Worker runs native checks when recognized and an independent plan-mode evaluator, with bounded repair before acceptance. CI green alone never proves an incomplete solve.
+- SQLite task state is a durable projection and event queue, not GitHub authorization. Completed check/webhook events and bounded reconciliation re-observe signed campaign state and exact current HEAD. The optional authenticated dashboard reads projection only.
 - Doppler project `oc-main`, config `main`, is the source of truth for runtime settings/secrets. Outside Doppler, only `DOPPLER_TOKEN` is permitted as bootstrap credential.
 
 ## OpenCode v2 execution model
@@ -55,7 +57,7 @@ Do not add custom runtime agents while the free-tier limitation remains. Re-enab
 
 - `plan`, `research`, `review`, `security`, `test`, and `explain` are signed read-only modes.
 - `auto`, `fix`, `apply`, `release`, `refactor`, `ci`, and `maintenance` may produce repository changes.
-- `maintenance` is always high-risk and uses trusted exact-head/base evidence to remediate dependency, CI, security, and quality findings without weakening gates. Ordinary issues accept only this mode; other `/oc` modes remain PR-only.
+- `maintenance` is always high-risk and uses trusted exact-head/base evidence to remediate dependency, CI, security, and quality findings without weakening gates. Ordinary issues accept this mode and `/oc solve`; other `/oc` modes remain PR-only.
 - `model=<allowed-id>` pins an allowlisted model; `model=auto` or no model uses deterministic routing constrained by Doppler `ALLOWED_MODELS`.
 
 ## GitHub/control-plane security invariants

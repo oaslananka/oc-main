@@ -18,9 +18,9 @@ Logical consumer:
 
 ### GitHub Actions worker plane
 
-An authorized PR comment is HMAC-verified, numeric-user allowlisted, parsed into a mode/model, converted to a signed capability manifest, wrapped as `client_payload.job`, and dispatched to `oaslananka/oc-main` with repository-dispatch event `oc-run`. For an ordinary issue, only an allowlisted owner `/oc maintenance` command is accepted: trusted controller code creates a source-comment-bound branch with a marker commit and draft PR, writes HMAC-signed campaign state into the PR body, comments the issue with that PR number, reserves a bounded iteration, then dispatches the same signed PR worker flow.
+An authorized PR comment is HMAC-verified, numeric-user allowlisted, parsed into a mode/model, converted to a signed capability manifest, wrapped as `client_payload.job`, and dispatched to `oaslananka/oc-main` with repository-dispatch event `oc-run`. For an ordinary issue, an allowlisted owner `/oc maintenance` command starts maintenance; `/oc solve` starts general issue resolution: trusted controller code creates a source-comment-bound branch with a marker commit and draft PR, writes HMAC-signed campaign state into the PR body, comments the issue with that PR number, reserves a bounded iteration, then dispatches the same signed PR worker flow.
 
-The worker runs on GitHub-hosted Ubuntu and installs the real OpenCode CLI directly. Production pin is OpenCode v2 `2.0.24`; the OpenCode GitHub Action is not used.
+The worker runs on GitHub-hosted Ubuntu and installs the real OpenCode CLI directly. Production pin is OpenCode v2 `2.4.4`; the OpenCode GitHub Action is not used.
 
 Prepare/finalize stages may use Doppler and short-lived GitHub App installation tokens. The OpenCode process receives none of those credentials.
 
@@ -210,3 +210,7 @@ Context7 is enabled at `https://mcp.context7.com/mcp` using anonymous access wit
 - OpenCode Console free-tier currently rejects custom primary agents/custom subagent sessions; production uses built-in `build`/`plan` until upstream fixes and E2E validation permit re-enabling richer custom agents.
 - Webhook delivery de-duplication is in-memory on the VPS controller; issue-origin campaign command identity is additionally persisted in signed PR metadata, so completed trigger comments are not re-dispatched after controller restart.
 - Shared `/github` routing is still co-located with oc-main while it is the sole webhook consumer.
+
+## Autonomous issue engineering
+
+See [Autonomous engineering and operations console](AUTONOMOUS_ENGINEERING.md) for the solve campaign, model routing, durable task projection, and dashboard configuration.

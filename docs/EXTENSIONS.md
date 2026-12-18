@@ -12,7 +12,7 @@ Add shared skills under:
 runtime/opencode/skills/<skill-name>/SKILL.md
 ```
 
-Target-repository `AGENTS.md` remains the authority for repository-specific commands and invariants.
+Target-repository `AGENTS.md` provides repository-specific engineering commands and conventions, subject to signed task authority and control-plane invariants.
 
 ## MCP servers
 
