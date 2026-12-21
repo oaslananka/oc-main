@@ -28,7 +28,7 @@ function reportHeading(state, job) {
     release: "Release preparation",
     research: "Repository research",
   };
-  const title = Object.hasOwn(titles, job.mode) ? titles[job.mode] : "Repository task";
+  const title = /^oc-solve-issue-[1-9]\d*$/.test(job.headBranch || "") ? "Autonomous issue resolution" : Object.hasOwn(titles, job.mode) ? titles[job.mode] : "Repository task";
   return "**" + title + " — " + label + "**";
 }
 
@@ -76,6 +76,8 @@ export function renderRunComment({
   error,
   output,
   commitSha,
+  acceptanceVerified = false,
+  effectiveModel = null,
 }) {
   const link = workflowLink(repository, runId);
   if (outcome === "failed") {
@@ -89,7 +91,7 @@ export function renderRunComment({
   if (outcome === "incomplete") {
     return [
       reportHeading("incomplete", job),
-      "- Reason: No tracked changes were produced or the task was blocked",
+      /^oc-solve-issue-[1-9]\d*$/.test(job.headBranch || "") ? "- Reason: Issue acceptance was not independently verified" : "- Reason: No tracked changes were produced or the task was blocked",
       "- Changes pushed: No",
       "- Diagnostics: " + link,
     ].join("\n");
@@ -105,7 +107,7 @@ export function renderRunComment({
   if (outcome === "completed-no-changes") {
     return [
       reportHeading("success", job),
-      "- Changes pushed: No (read-only)",
+      /^oc-solve-issue-[1-9]\d*$/.test(job.headBranch || "") ? "- Changes pushed: No (issue acceptance evaluated against existing code)" : "- Changes pushed: No (read-only)",
       "",
       safeExplanation(output),
       "",
@@ -120,6 +122,8 @@ export function renderRunComment({
       reportHeading("success", job),
       "- Commit: " + commitSha.slice(0, 7),
       "- Changes pushed: Yes",
+      ...(acceptanceVerified ? ["- Issue acceptance: worker evaluation passed; current-head CI remains authoritative"] : []),
+      ...(effectiveModel && /^[A-Za-z0-9._/-]+$/.test(effectiveModel) ? ["- Model: " + effectiveModel] : []),
       "- Validation: Refer to current PR checks; model claims are not CI evidence",
       "- Diagnostics: " + link,
     ].join("\n");

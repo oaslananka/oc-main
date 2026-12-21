@@ -1,3 +1,4 @@
+import { freeModelCandidates } from "./model-router.mjs";
 import { decideMaintenanceCampaignContinuation } from "./campaign-scheduler.mjs";
 import { readMaintenanceCampaignState } from "./campaign-state.mjs";
 import { createSignedJob, wrapSignedJob } from "./dispatch.mjs";
@@ -29,7 +30,7 @@ function exactHead(value, label) {
 
 function automaticTask(state) {
   if (
-    state?.version !== 2 ||
+    !state || state.version < 2 ||
     typeof state.auto_task_prompt !== "string" ||
     !state.auto_task_prompt.trim() ||
     typeof state.auto_model !== "string" ||
@@ -57,7 +58,8 @@ function sameIdleCampaign(left, right) {
     right.in_flight === false &&
     left.last_comment_id === right.last_comment_id &&
     left.auto_task_prompt === right.auto_task_prompt &&
-    left.auto_model === right.auto_model
+    left.auto_model === right.auto_model &&
+    left.acceptance === right.acceptance && left.auto_model_fallback === right.auto_model_fallback
   );
 }
 
@@ -69,7 +71,7 @@ function automaticPrompt(state, reservation) {
     reservation.iteration +
     "/" +
     reservation.maxIterations +
-    ". Re-evaluate the prepared current-head maintenance evidence and remediate only current blockers without weakening repository gates. Original authorized maintenance task: " +
+    (state.version === 3 ? ". Continue the original issue to verified acceptance. Reproduce and correct previous failures, and address current CI blockers. Original task: " : ". Re-evaluate the prepared current-head maintenance evidence and remediate only current blockers without weakening repository gates. Original authorized maintenance task: ") +
     state.auto_task_prompt
   );
 }
@@ -131,7 +133,8 @@ export async function evaluateAutomaticMaintenanceWakeup({
     return { dispatched: false, reason: "stale-wakeup" };
   }
   if (!config.allowedModels.has(task.model)) {
-    return { dispatched: false, reason: "model-not-allowed" };
+    if (beforeState.auto_model_fallback) task.model = freeModelCandidates(task.model,config.allowedModels,true)[0];
+    if (!task.model || !config.allowedModels.has(task.model)) return { dispatched: false, reason: "model-not-allowed" };
   }
   if (beforeState.in_flight || beforeState.terminal) {
     return {
